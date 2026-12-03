@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Anti-Fraud Production Tracker</title>
+
+  <!-- Tailwind CSS (Play CDN) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- React 18 (UMD) -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+
+  <!-- Babel Standalone (in-browser JSX transform) -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- Force classic JSX runtime (compiles to React.createElement, no ES module import) -->
+  <script>
+    Babel.registerPreset('react-classic', {
+      presets: [[Babel.availablePresets['react'], { runtime: 'classic' }]]
+    });
+  </script>
+
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .loading-spinner {
+      display: inline-block; width: 2rem; height: 2rem;
+      border: 3px solid rgba(0,0,0,0.1); border-radius: 50%;
+      border-top-color: #0f766e; animation: spin 1s ease-in-out infinite;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel" data-presets="react-classic">
+    const { useState, useEffect } = React;
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+    const num = (v) => { const n = Number(v); return isNaN(n) ? 0 : n; };
+    const fmtPct = (v) => num(v).toFixed(1) + '%';
+    const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+
+    const PALETTE = ['#0d9488', '#e11d48', '#f59e0b', '#2563eb', '#7c3aed', '#64748b', '#84cc16', '#f97316'];
+
+    function colorFor(name, i) {
+      const s = String(name || '').toLowerCase();
+      if (s.indexOf('mismatch') >= 0 || s.indexOf('restricted') >= 0 || s.indexOf('dropped') >= 0 || s.indexOf('overdue') >= 0) return '#e11d48';
+      if (s.indexOf('unreach') >= 0 || s.indexOf('not registered') >= 0 || s.indexOf('not verified') >= 0) return '#f59e0b';
+      if (s.indexOf('reach') >= 0 || s.indexOf('matched') >= 0 || s.indexOf('fully paid') >= 0 || s.indexOf('answered') >= 0) return '#0d9488';
+      if (s.indexOf('different name') >= 0 || s.indexOf('immediate family') >= 0) return '#7c3aed';
+      if (s.indexOf('paid fpd') >= 0) return '#2563eb';
+      if (s.indexOf('not yet due') >= 0 || s.indexOf('na') >= 0 || s.indexOf('not answered') >= 0) return '#94a3b8';
+      return PALETTE[i % PALETTE.length];
+    }
+
+    // -------------------------------------------------------------------------
+    // Data loading (Google Apps Script, with optional local preview override)
+    // -------------------------------------------------------------------------
+    function loadPayload(dateKey) {
+      return new Promise((resolve, reject) => {
+        if (window.__PREVIEW_PAYLOADS__) {
+          const p = window.__PREVIEW_PAYLOADS__[dateKey || 'All'];
+          setTimeout(() => { p ? resolve(p) : reject(new Error('Preview payload missing for ' + dateKey)); }, 50);
+          return;
+        }
+        if (window.google && google.script && google.script.run) {
+          google.script.run
+            .withSuccessHandler((result) => {
+              try { resolve(typeof result === 'string' ? JSON.parse(result) : result); }
+              catch (e) { reject(e); }
+            })
+            .withFailureHandler(reject)
+            .getDashboardData(dateKey);
+        } else {
+          reject(new Error('Google Apps Script API is unavailable. Open this page through the deployed Apps Script web app URL.'));
+        }
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // Components
+    // -------------------------------------------------------------------------
+    function KpiCard({ label, value, sub, tone, icon, small }) {
+      const tones = {
+        teal: 'border-teal-200 bg-teal-50',
+        rose: 'border-rose-200 bg-rose-50',
+        amber: 'border-amber-200 bg-amber-50',
+        slate: 'border-slate-200 bg-white',
+      };
+      const vals = {
+        teal: 'text-teal-800',
+        rose: 'text-rose-800',
+        amber: 'text-amber-800',
+        slate: 'text-slate-800',
+      };
+      return (
+        <div className={"rounded-xl border p-4 shadow-sm " + (tones[tone] || tones.slate)}>
+          <div className="flex items-center justify-between">
+            <p className="text-xs uppercase tracking-wide text-slate-500">{label}</p>
+            {icon ? <span className="text-slate-400">{icon}</span> : null}
+          </div>
+          <p className={(small ? 'text-xl' : 'text-3xl') + " font-bold mt-1 break-words " + (vals[tone] || vals.slate)}>{value}</p>
+          {sub ? <p className="text-xs text-slate-500 mt-1 break-words">{sub}</p> : null}
+        </div>
+      );
+    }
+
+    function BarList({ items }) {
+      if (!items || items.length === 0) return <p className="text-sm text-slate-400">No data yet</p>;
+      return (
+        <div className="space-y-2.5">
+          {items.map((it, i) => (
+            <div key={it.name}>
+              <div className="flex justify-between text-sm mb-1 gap-2">
+                <span className="truncate">{it.name}</span>
+                <span className="text-slate-500 shrink-0">{it.count} &middot; {fmtPct(it.percentage)}</span>
+              </div>
+              <div className="h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                <div className="h-full rounded-full" style={{ width: Math.min(num(it.percentage), 100) + '%', background: colorFor(it.name, i) }}></div>
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    function Card({ title, children, tone }) {
+      return (
+        <div className="rounded-xl border border-slate-200 bg-white shadow-sm p-5">
+          <h3 className="text-sm font-semibold text-slate-700 mb-4">{title}</h3>
+          {children}
+        </div>
+      );
+    }
+
+    function ReportCard({ title, report }) {
+      const items = (report && report.items) || [];
+      const pending = (report && report.pending) || 0;
+      const pendingLabel = (report && report.pendingLabel) || 'not yet filled';
+      return (
+        <Card title={title}>
+          <BarList items={items} />
+          {pending > 0 ? (
+            <p className="text-xs text-slate-400 mt-3">{pending} {pendingLabel}</p>
+          ) : null}
+        </Card>
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // App
+    // -------------------------------------------------------------------------
+    function App() {
+      const [data, setData] = useState(null);
+      const [loading, setLoading] = useState(true);
+      const [error, setError] = useState(null);
+      const [selectedDate, setSelectedDate] = useState('All');
+
+      const fetchData = (dateKey) => {
+        setLoading(true); setError(null);
+        loadPayload(dateKey)
+          .then((parsed) => { setData(parsed); setLoading(false); })
+          .catch((err) => { setError(err && err.message ? err.message : String(err)); setLoading(false); });
+      };
+
+      useEffect(() => { fetchData('All'); }, []);
+
+      if (loading) {
+        return (
+          <div className="min-h-screen bg-slate-50 flex items-center justify-center flex-col gap-4 p-8">
+            <span className="loading-spinner"></span>
+            <p className="text-slate-500 text-sm">Loading Anti-Fraud Production Tracker&hellip;</p>
+          </div>
+        );
+      }
+
+      if (error) {
+        return (
+          <div className="min-h-screen bg-slate-50 flex items-center justify-center p-8">
+            <div className="max-w-md w-full rounded-xl border border-rose-200 bg-rose-50 p-6 text-center">
+              <p className="text-rose-800 font-semibold">Could not load the dashboard</p>
+              <p className="text-sm text-rose-700 mt-2 break-words">{error}</p>
+              <button onClick={() => fetchData(selectedDate)} className="mt-4 px-4 py-2 rounded-lg bg-rose-700 text-white text-sm font-medium hover:bg-rose-800">Retry</button>
+            </div>
+          </div>
+        );
+      }
+
+      if (!data || !data.meta) {
+        return (
+          <div className="min-h-screen bg-slate-50 flex items-center justify-center p-8">
+            <div className="max-w-md w-full rounded-xl border border-slate-200 bg-white p-6 text-center">
+              <p className="text-slate-700 font-semibold">No data returned</p>
+              <p className="text-sm text-slate-500 mt-2">Make sure the tab &ldquo;{'\u201c'}Unanswered Joenelleanne{'\u201d'}&rdquo; has data rows.</p>
+              <button onClick={() => fetchData(selectedDate)} className="mt-4 px-4 py-2 rounded-lg bg-teal-700 text-white text-sm font-medium hover:bg-teal-800">Retry</button>
+            </div>
+          </div>
+        );
+      }
+
+      const k = data.kpis;
+      const m = data.meta;
+
+      const topAgent = k.topFraudAgent;
+      const topAgentValue = topAgent
+        ? (topAgent.tied ? topAgent.tiedWith.length + '-way tie' : topAgent.name)
+        : '—';
+      const topAgentSub = topAgent
+        ? (topAgent.tied
+            ? plural(topAgent.count, 'application') + ' each: ' + topAgent.tiedWith.join(', ')
+            : plural(topAgent.count, 'application') + ' of ' + m.totalApplications)
+        : 'No data yet';
+
+      const topStatus = k.topInvestigationStatus;
+      const topStatusValue = topStatus ? topStatus.name : '—';
+      const topStatusSub = topStatus ? plural(topStatus.count, 'case') : 'No data yet';
+
+      const topFraudType = k.topFraudType;
+      const topFraudTypeValue = topFraudType ? topFraudType.name : '—';
+      const topFraudTypeSub = topFraudType ? plural(topFraudType.count, 'case') : 'No data yet';
+
+      const onDateChange = (e) => {
+        const d = e.target.value;
+        setSelectedDate(d);
+        fetchData(d);
+      };
+
+      const dateFilterLabel = () => {
+        if (selectedDate === 'All') return 'All';
+        if (selectedDate === '__no_date__') return '(No date)';
+        return selectedDate;
+      };
+
+      const REPORT_DEFS = [
+        { key: 'investigator', title: 'Investigator' },
+        { key: 'clientConnection1', title: 'Client Connection Status \u2014 1st Attempt' },
+        { key: 'clientConnection2', title: 'Client Connection Status \u2014 2nd Attempt' },
+        { key: 'clientConnection3', title: 'Client Connection Status \u2014 3rd Attempt' },
+        { key: 'personalReferenceConnection', title: 'Personal Reference Connection Status' },
+        { key: 'workReferenceConnection', title: 'Work Reference Connection Status' },
+        { key: 'clientEwallet', title: "Client's Number E-wallet Check" },
+        { key: 'personalReferenceEwallet', title: 'Personal Reference E-wallet Check' },
+        { key: 'workReferenceEwallet', title: 'Work Reference E-wallet Check' },
+        { key: 'payState', title: 'Pay State' },
+        { key: 'fraudType', title: 'Fraud Type' },
+        { key: 'investigationStatus', title: 'Investigation Status' },
+        { key: 'welcomeCallStatus', title: 'Welcome Call Status' },
+      ];
+
+      return (
+        <div className="min-h-screen bg-slate-50 text-slate-800">
+          {/* Header */}
+          <header className="bg-white border-b border-slate-200 sticky top-0 z-10">
+            <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between gap-4 flex-wrap">
+              <div>
+                <h1 className="text-xl font-bold text-slate-900">Anti-Fraud Production Tracker</h1>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Sheet &ldquo;{m.sheetName}&rdquo; &middot; Date of Data: {dateFilterLabel()} &middot; generated {m.generatedAt}
+                </p>
+              </div>
+              <div className="flex items-center gap-3 flex-wrap">
+                <label className="flex items-center gap-2 text-sm text-slate-600">
+                  <span className="font-medium">Date of Data</span>
+                  <select value={selectedDate} onChange={onDateChange}
+                    className="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-teal-600">
+                    <option value="All">All dates</option>
+                    {(m.availableDates || []).map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                    {m.hasNoDate ? <option value="__no_date__">(No date)</option> : null}
+                  </select>
+                </label>
+                <button onClick={() => fetchData(selectedDate)} className="px-4 py-2 rounded-lg bg-teal-700 text-white text-sm font-medium hover:bg-teal-800 shadow-sm">
+                  Refresh
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
+            {/* KPI cards */}
+            <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+              <KpiCard label="Total Processed Applications" value={k.totalApplications} tone="slate"
+                sub={k.investigatedCount + ' of ' + k.totalApplications + ' investigated \u00b7 ' + fmtPct(k.investigationRate)} />
+              <KpiCard label="Top Fraud Agent" value={topAgentValue} tone="rose" small sub={topAgentSub} />
+              <KpiCard label="Top Investigation Status" value={topStatusValue} tone="amber" small sub={topStatusSub} />
+              <KpiCard label="Top Fraud Type" value={topFraudTypeValue} tone="slate" small sub={topFraudTypeSub} />
+            </div>
+
+            {/* Reports */}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {REPORT_DEFS.map((def) => (
+                <ReportCard key={def.key} title={def.title} report={data.reports[def.key]} />
+              ))}
+            </div>
+
+            <p className="text-xs text-slate-400 text-center pb-4">
+              Data source: Google Sheet tab &ldquo;{m.sheetName}&rdquo; &middot; refreshed on demand
+            </p>
+          </main>
+        </div>
+      );
+    }
+
+    ReactDOM.render(<App />, document.getElementById('root'));
+  </script>
+</body>
+</html>
